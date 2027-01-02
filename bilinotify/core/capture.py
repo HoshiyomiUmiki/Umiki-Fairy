@@ -110,7 +110,7 @@ class GroupCapture:
                         "d": {"token": "QQBot " + token, "intents": INTENTS,
                               "shard": [0, 1], "properties": {}},
                     }))
-                    self._status("已连接，等待 @机器人 消息…")
+                    self._status("已连接，等待私聊或群消息…")
                     last_s = None
                     hb_stop = asyncio.Event()
 
@@ -143,6 +143,13 @@ class GroupCapture:
                                 if t == "READY":
                                     user = d.get("user") or {}
                                     self._status("已就绪：%s" % (user.get("username") or self.appid))
+                                    continue
+                                if t == "C2C_MESSAGE_CREATE":
+                                    uid = (d.get("author") or {}).get("user_openid")
+                                    if uid:
+                                        self._emit({"openid": "c2c:" + uid, "event": "个人私聊",
+                                                    "content": str(d.get("content") or "")[:40],
+                                                    "time": time.strftime("%Y-%m-%d %H:%M:%S")})
                                     continue
                                 go = d.get("group_openid")
                                 if go:

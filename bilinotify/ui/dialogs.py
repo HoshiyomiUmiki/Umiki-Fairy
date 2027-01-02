@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""添加 / 编辑对话框：机器人、直播间、捕获 QQ 群、发送测试。"""
+"""添加 / 编辑对话框：机器人、直播间、绑定个人或群、发送测试。"""
 import os
 import time
 
@@ -164,7 +164,7 @@ class BotDialog(QDialog):
 
 # ====================================================================== 直播间
 class RoomDialog(QDialog):
-    """添加/编辑监听直播间：直播间号、负责机器人、发送群与通知类型。"""
+    """添加/编辑监听直播间：直播间号、负责机器人、接收对象与通知类型。"""
 
     def __init__(self, store, engine=None, parent=None, room=None, preset_bot_id=None):
         super().__init__(parent)
@@ -253,10 +253,10 @@ class RoomDialog(QDialog):
         self.bot_hint.setProperty("role", "hint")
         self.bot_hint.setWordWrap(True)
         f2.addRow("", self.bot_hint)
-        self.all_groups = QCheckBox("发送到该机器人的全部已启用群")
-        self.all_groups.setChecked(bool((room or {}).get("all_groups", True)))
-        self.all_groups.setToolTip("取消勾选后，可在下方专门挑选这个直播间要发送的群。")
-        f2.addRow(_field_label("发送群"), self.all_groups)
+        self.all_groups = QCheckBox("全部已启用群（不含个人，取消后可混选）")
+        self.all_groups.setChecked(bool((room or {}).get("all_groups", not any(g.get("openid","").startswith("c2c:") for g in self.store.config["groups"]))))
+        self.all_groups.setToolTip("取消勾选后，可在下方专门挑选接收对象。")
+        f2.addRow(_field_label("接收对象"), self.all_groups)
         c2v.addLayout(f2)
         self.group_list = QListWidget()
         self.group_list.setMaximumHeight(130)
@@ -269,7 +269,7 @@ class RoomDialog(QDialog):
         c2v.addWidget(self.group_hint)
         self.enabled_cb = QCheckBox("启用这个直播间")
         self.enabled_cb.setChecked(bool((room or {}).get("enabled", True)))
-        self.live_cb = QCheckBox("直播开播 / 下播通知")
+        self.live_cb = QCheckBox("开播通知")
         self.live_cb.setChecked(bool((room or {}).get("enable_live", True)))
         self.dyn_cb = QCheckBox("B 站动态通知（不含投稿视频）")
         self.dyn_cb.setChecked(bool((room or {}).get("enable_dynamics", True)))
@@ -280,6 +280,10 @@ class RoomDialog(QDialog):
             "enable_videos", (room or {}).get("enable_dynamics", True))))
         c2v.addWidget(self.enabled_cb)
         c2v.addWidget(self.live_cb)
+        self.close_combo = QComboBox()
+        self.close_combo.addItems(["下播通知 · 跟随全局", "下播通知 · 开启", "下播通知 · 关闭"])
+        self.close_combo.setCurrentIndex([None, True, False].index((room or {}).get("enable_close")))
+        c2v.addWidget(self.close_combo)
         c2v.addWidget(self.dyn_cb)
         c2v.addWidget(self.video_cb)
 
@@ -369,13 +373,17 @@ class RoomDialog(QDialog):
                 g.get("name") or "QQ 群", (g.get("openid") or "")[:12], (g.get("openid") or "")[-5:]))
             it.setData(Qt.UserRole, g.get("id"))
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-            checked = (g.get("id") in room_groups) if room_groups else True
+            if room_groups:
+                checked = g.get("id") in room_groups
+            else:
+                checked = not g.get("openid", "").startswith("c2c:") and (
+                    self.all_groups.isChecked() or bool((self.room or {}).get("all_groups")))
             it.setCheckState(Qt.Checked if checked else Qt.Unchecked)
             self.group_list.addItem(it)
         if n:
-            self.group_hint.setText("该机器人已绑定 %d 个群；取消「全部群」时可在这里专门勾选。" % n)
+            self.group_hint.setText("该机器人已绑定 %d 个接收对象；取消「全部群」时可在这里专门勾选。" % n)
         else:
-            self.group_hint.setText("该机器人还没有绑定 QQ 群，请先到「QQ 群组」页捕获。")
+            self.group_hint.setText("该机器人还没有绑定接收对象，请先到「接收对象」页捕获。")
         self.bot_hint.setText("该机器人将负责发送这个直播间的通知。" if bid else "")
 
     def _on_query(self):
@@ -429,7 +437,7 @@ class RoomDialog(QDialog):
                 if it.checkState() == Qt.Checked:
                     custom_ids.append(it.data(Qt.UserRole))
             if not custom_ids:
-                return self._error("已取消「全部群」，请至少勾选一个发送群；或重新勾上「全部群」。")
+                return self._error("已取消「全部群」，请至少勾选一个接收对象；或重新勾上「全部群」。")
         uid_text = self.dyn_uid.text().strip()
         try:
             uid = int(uid_text) if uid_text else 0
@@ -453,6 +461,7 @@ class RoomDialog(QDialog):
                 "group_ids": custom_ids,
                 "enabled": self.enabled_cb.isChecked(),
                 "enable_live": self.live_cb.isChecked(),
+                "enable_close": [None, True, False][self.close_combo.currentIndex()],
                 "enable_dynamics": self.dyn_cb.isChecked(),
                 "enable_videos": self.video_cb.isChecked(),
                 "at_all": {"open": self.at_open_combo.currentData(),
@@ -522,7 +531,7 @@ class GroupCaptureDialog(QDialog):
         self.capture = None
         self.selected_openids = []
         self._rows = {}
-        self.setWindowTitle("捕获 QQ 群")
+        self.setWindowTitle("绑定个人或群")
         self.setMinimumSize(720, 540)
         bot = bot_by_id(store.config, bot_id)
         if not bot:
@@ -536,15 +545,13 @@ class GroupCaptureDialog(QDialog):
         v = QVBoxLayout(self)
         v.setContentsMargins(24, 20, 24, 18)
         v.setSpacing(8)
-        v.addWidget(widgets.label("捕获 QQ 群 group_openid", "pagetitle"))
+        v.addWidget(widgets.label("绑定个人或群", "pagetitle"))
         v.addWidget(widgets.label("机器人：%s（%s）" % (
             bot.get("name") or bot.get("username") or "QQ 机器人", bot.get("appid") or ""),
             "pagesub", wrap=True))
         steps = QLabel(
-            "1. 用自己的 QQ 把机器人拉进目标群（可用「机器人」页的邀请链接/二维码）。\n"
-            "2. 在群里 @机器人 发送任意文字，例如「@直播通知 测试」；等待下方状态变为「等待 @机器人 消息」。\n"
-            "3. 收到消息后会出现在列表里（默认勾选）；点击「添加所选群」保存。\n"
-            "注意：要让机器人主动发通知，群主还需要在群设置里开启「机器人主动在群聊内发言」权限。")
+            "等待连接后，让个人接收者私聊机器人发送约定文字，或在群里 @机器人。\n"
+            "核对消息内容并勾选目标。个人标识以 c2c: 开头。绑定后请另行测试主动推送，权限由 QQ 决定。")
         steps.setWordWrap(True)
         steps.setStyleSheet("color:#42526B; background:#FFFFFF; border:1px solid #E4E8F0;"
                             "border-radius:10px; padding:12px 14px; line-height:150%;")
@@ -559,7 +566,7 @@ class GroupCaptureDialog(QDialog):
         row.addWidget(self.status, 1)
         v.addLayout(row)
         self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["选择", "group_openid", "最近事件 / 内容", "时间"])
+        self.table.setHorizontalHeaderLabels(["选择", "接收标识", "最近事件 / 内容", "时间"])
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
@@ -580,7 +587,7 @@ class GroupCaptureDialog(QDialog):
         bottom.addStretch(1)
         cancel = widgets.button("取消")
         cancel.clicked.connect(self.reject)
-        self.add_btn = widgets.button("添加所选群", "primary")
+        self.add_btn = widgets.button("绑定所选对象", "primary")
         self.add_btn.setEnabled(False)
         self.add_btn.clicked.connect(self._accept_selected)
         bottom.addWidget(cancel)
@@ -636,7 +643,7 @@ class GroupCaptureDialog(QDialog):
         self.table.insertRow(r)
         cb = QTableWidgetItem("")
         cb.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-        cb.setCheckState(Qt.Checked)
+        cb.setCheckState(Qt.Unchecked if openid.startswith("c2c:") else Qt.Checked)
         cb.setData(Qt.UserRole, openid)
         self.table.setItem(r, 0, cb)
         self.table.setItem(r, 1, QTableWidgetItem(openid))
@@ -646,7 +653,7 @@ class GroupCaptureDialog(QDialog):
         if content:
             self.table.item(r, 2).setToolTip(content)
         self._rows[openid] = r
-        self.count_label.setText("已捕获 %d 个群，默认勾选；点击「添加所选群」保存。" % len(self._rows))
+        self.count_label.setText("已捕获 %d 个对象，请核对并勾选；点击「绑定所选对象」保存。" % len(self._rows))
         self.add_btn.setEnabled(True)
 
     def _on_group(self, ev):
@@ -655,8 +662,8 @@ class GroupCaptureDialog(QDialog):
 
     def _on_manual(self):
         oid = self.manual_edit.text().strip()
-        if not oid:
-            return
+        if not oid.isalnum() or not oid.isascii():
+            return widgets.warn(self, "输入错误", "这里只接受群标识。个人请通过私聊绑定。")
         self._append_openid(oid, "手动输入", time.strftime("%Y-%m-%d %H:%M:%S"))
         self.manual_edit.clear()
 
@@ -667,7 +674,7 @@ class GroupCaptureDialog(QDialog):
             if it is not None and it.checkState() == Qt.Checked:
                 selected.append(it.data(Qt.UserRole))
         if not selected:
-            widgets.warn(self, "未选择群", "请至少勾选一个群。")
+            widgets.warn(self, "未选择接收对象", "请至少勾选一个接收对象。")
             return
         self.selected_openids = selected
         self.accept()
@@ -691,7 +698,7 @@ class TestDialog(QDialog):
         v.setContentsMargins(24, 20, 24, 18)
         v.setSpacing(9)
         v.addWidget(widgets.label("发送测试通知", "pagetitle"))
-        v.addWidget(widgets.label("测试会真实发送到所选 QQ 群；建议先只选择一个群测试，避免打扰。",
+        v.addWidget(widgets.label("测试将发送真实消息，请先确认目标。私聊绑定成功后仍需测试主动推送权限。",
                                   "hint", wrap=True))
         f = QFormLayout()
         f.setSpacing(8)
@@ -704,7 +711,7 @@ class TestDialog(QDialog):
         self.group_combo = QComboBox()
         self.room_combo = QComboBox()
         f.addRow(_field_label("机器人"), self.bot_combo)
-        f.addRow(_field_label("测试群"), self.group_combo)
+        f.addRow(_field_label("接收对象"), self.group_combo)
         f.addRow(_field_label("测试直播间"), self.room_combo)
         v.addLayout(f)
         self.hint = widgets.label("", "hint")
@@ -716,7 +723,7 @@ class TestDialog(QDialog):
         v.addWidget(self.text_edit)
 
         row = QHBoxLayout()
-        self.btn_text = widgets.button("发送测试文字")
+        self.btn_text = widgets.button("测试主动推送")
         self.btn_cover = widgets.button("发送测试开播图文")
         self.btn_text.clicked.connect(self._send_text)
         self.btn_cover.clicked.connect(self._send_cover)
@@ -757,7 +764,7 @@ class TestDialog(QDialog):
         self.group_combo.clear()
         for g in self.store.config.get("groups", []):
             if g.get("bot_id") == bid:
-                self.group_combo.addItem("%s · …%s" % (g.get("name") or "QQ 群",
+                self.group_combo.addItem(("个人 · " if g["openid"].startswith("c2c:") else "群 · ") + "%s · …%s" % (g.get("name") or "QQ 群",
                                                        (g.get("openid") or "")[-6:]), g.get("id"))
         self.room_combo.clear()
         for r in self.store.config.get("rooms", []):
@@ -773,11 +780,11 @@ class TestDialog(QDialog):
         if not has_bot:
             self.hint.setText("还没有机器人，请先在「机器人」页添加。")
         elif not has_group:
-            self.hint.setText("该机器人还没有绑定 QQ 群，请先在「QQ 群组」页捕获。")
+            self.hint.setText("该机器人还没有绑定接收对象，请先在「接收对象」页捕获。")
         elif not has_room:
             self.hint.setText("该机器人还没有负责的直播间；文字测试仍可用。")
         else:
-            self.hint.setText("OK：测试将发送到所选群。开播测试会调用直播间当前封面；动态测试会截图。")
+            self.hint.setText("OK：测试将发送到所选接收对象。开播测试会调用直播间当前封面；动态测试会截图。")
 
     def _set_status(self, text, color="#6C7A90"):
         self.status.setStyleSheet("color:%s;" % color)
@@ -798,7 +805,7 @@ class TestDialog(QDialog):
         text = self.text_edit.text().strip() or "【测试】海月Fairy 连接测试"
         btn = self._busy(self.btn_text)
         run_async(lambda: self.engine.test_send_text(b, g, text),
-                  lambda _r: self._ok("测试文字发送成功，请到 QQ 群查看。"),
+                  lambda _r: self._ok("测试文字发送成功，请到相应的 QQ 会话查看。"),
                   self._err, busy=btn)
 
     def _send_cover(self):

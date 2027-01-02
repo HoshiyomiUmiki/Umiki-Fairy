@@ -4,12 +4,12 @@ import copy
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QDoubleSpinBox, QFormLayout, QGroupBox,
-                               QHBoxLayout, QLineEdit, QPlainTextEdit, QScrollArea,
+                               QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea,
                                QSpinBox, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from ..core import scheduler
 from ..core.logutil import LogTail
-from ..core.models import validate_config
+from ..core.models import DEFAULT_TEMPLATES, validate_config
 from . import widgets
 from .browser_panel import BrowserSelector
 from .dialogs import error_text
@@ -132,6 +132,13 @@ class SettingsPage(QWidget):
         v.addWidget(widgets.label(
             "直播轮询会检查所有启用直播间的开播/下播状态；动态轮询只在已开启「动态」的直播间执行。"
             "推荐直播 10 秒、动态 60 秒。间隔过短会增加 B 站接口与日志压力。", "hint", wrap=True))
+        login_box = QGroupBox("B 站登录与 Cookie")
+        from .login import LoginPanel
+        self.login_panel = LoginPanel(self.store)
+        self.cookie_edit = self.login_panel.edit
+        layout = QVBoxLayout(login_box)
+        layout.addWidget(self.login_panel)
+        v.addWidget(login_box)
         box = QGroupBox("启动与托盘")
         bv = QVBoxLayout(box)
         self.start_min_cb = QCheckBox("启动时最小化到系统托盘（适合开机自启）")
@@ -155,6 +162,8 @@ class SettingsPage(QWidget):
         v.setSpacing(12)
         box = QGroupBox("通知方式")
         bv = QVBoxLayout(box)
+        self.close_default = QCheckBox("默认发送下播通知（可在各直播间单独设置）")
+        bv.addWidget(self.close_default)
         self.send_cover_cb = QCheckBox("开播/下播通知附带直播间封面图")
         self.combine_cb = QCheckBox("图文合并为一条消息（图片在前、文字在后）")
         self.screenshot_cb = QCheckBox("动态通知优先使用浏览器渲染的动态卡片长图")
@@ -186,23 +195,30 @@ class SettingsPage(QWidget):
         self.feed_retries_spin = _spin(1, 10)
         self.retry_delay_spin = _dspin(0.5, 30, " 秒")
         self.backoff_spin = _spin(60, 7200, " 秒")
-        self.cookie_edit = QLineEdit()
-        self.cookie_edit.setPlaceholderText("可选：B 站登录 Cookie（可降低动态接口 412 的概率，留空即可）")
         f.addRow("卡片最多图片数", self.max_images_spin)
         f.addRow("每轮最多发送动态数", self.max_per_cycle_spin)
         f.addRow("动态 feed 重试次数", self.feed_retries_spin)
         f.addRow("动态重试间隔", self.retry_delay_spin)
         f.addRow("412 退避时间", self.backoff_spin)
-        f.addRow("B 站 Cookie", self.cookie_edit)
         v.addWidget(box2)
 
         box3 = QGroupBox("通知模板")
         tv = QVBoxLayout(box3)
         tv.setSpacing(8)
         tv.addWidget(widgets.label(
-            "开播可用占位符：{name} {title} {room_id}；下播：{name} {duration}；"
-            "动态：{name} {action} {link} {id} {title} {text}；"
-            "新视频：{name} {action} {link} {id} {title} {text} {jump_url}。模板必须非空。", "hint", wrap=True))
+            "默认使用普通文字。用双星号包住要加粗的部分，例如 **开播提醒** 或 **{title}**，去掉星号即可恢复。"
+            "加粗仅作用于消息文案，回退到纯文本时显示普通文字。\n"
+            "通用　{name} UP 主昵称。每个模板都需要填写内容。\n"
+            "开播　{title} 直播标题，{room_id} 直播间号。　下播　{duration} 本次直播时长。\n"
+            "动态和新视频　{action} 发布动作（如“发布了新视频”），{title} 动态或视频标题，{text} 动态正文或投稿附言（有则显示）。\n"
+            "{id} 动态编号，{link} 动态详情页链接，{jump_url} 视频或内容跳转链接（有则显示）。",
+            "hint", wrap=True))
+        actions = QHBoxLayout()
+        actions.addStretch()
+        reset = widgets.button("初始化模板", tip="将四份通知模板恢复为默认格式，保存设置后生效")
+        reset.clicked.connect(self._reset_templates)
+        actions.addWidget(reset)
+        tv.addLayout(actions)
         self.open_edit = self._template_edit()
         self.close_edit = self._template_edit()
         self.dynamic_edit = self._template_edit()
@@ -214,6 +230,22 @@ class SettingsPage(QWidget):
         v.addWidget(box3)
         v.addStretch(1)
         return w
+
+    def _reset_templates(self):
+        dialog = QMessageBox(QMessageBox.Question, "初始化模板",
+                             "是否将开播、下播、动态和新视频模板恢复为默认格式？",
+                             QMessageBox.Yes | QMessageBox.No, self)
+        dialog.setInformativeText("当前编辑内容将被替换，其他设置不变。点击「保存设置」后生效。")
+        dialog.button(QMessageBox.Yes).setText("是")
+        dialog.button(QMessageBox.No).setText("否")
+        dialog.setDefaultButton(QMessageBox.No)
+        dialog.setEscapeButton(QMessageBox.No)
+        if dialog.exec() != QMessageBox.Yes:
+            return
+        for kind, editor in (("open", self.open_edit), ("close", self.close_edit),
+                             ("dynamic", self.dynamic_edit), ("video", self.video_edit)):
+            editor.setPlainText(DEFAULT_TEMPLATES[kind])
+        self.win.show_toast("已恢复四份模板，请点击「保存设置」使其生效。")
 
     @staticmethod
     def _template_edit():
@@ -296,6 +328,7 @@ class SettingsPage(QWidget):
             self.start_min_cb.setChecked(bool(s.get("start_minimized", True)))
             self.min_tray_cb.setChecked(bool(s.get("minimize_to_tray", True)))
             self.autostart_cb.setChecked(scheduler.is_autostart_enabled())
+            self.close_default.setChecked(s.get("notify_close", True))
             self.send_cover_cb.setChecked(bool(s.get("send_cover", True)))
             self.combine_cb.setChecked(bool(s.get("combine_media_text", True)))
             self.screenshot_cb.setChecked(bool(dyn.get("screenshot", True)))
@@ -309,7 +342,7 @@ class SettingsPage(QWidget):
             self.feed_retries_spin.setValue(int(dyn.get("feed_retries", 4)))
             self.retry_delay_spin.setValue(float(dyn.get("retry_delay", 2)))
             self.backoff_spin.setValue(int(dyn.get("backoff_on_412", 600)))
-            self.cookie_edit.setText(dyn.get("bili_cookie") or "")
+            self.login_panel.load(dyn)
             tpl = s.get("templates", {})
             self.open_edit.setPlainText(tpl.get("open") or "")
             self.close_edit.setPlainText(tpl.get("close") or "")
@@ -335,6 +368,7 @@ class SettingsPage(QWidget):
         s["dynamic_poll_interval"] = int(self.dyn_poll_spin.value())
         s["start_minimized"] = bool(self.start_min_cb.isChecked())
         s["minimize_to_tray"] = bool(self.min_tray_cb.isChecked())
+        s["notify_close"] = self.close_default.isChecked()
         s["send_cover"] = bool(self.send_cover_cb.isChecked())
         s["combine_media_text"] = bool(self.combine_cb.isChecked())
         dyn["screenshot"] = bool(self.screenshot_cb.isChecked())
@@ -344,7 +378,8 @@ class SettingsPage(QWidget):
         dyn["feed_retries"] = int(self.feed_retries_spin.value())
         dyn["retry_delay"] = float(self.retry_delay_spin.value())
         dyn["backoff_on_412"] = int(self.backoff_spin.value())
-        dyn["bili_cookie"] = self.cookie_edit.text().strip()
+        dyn["bili_cookie"] = self.login_panel.value()
+        dyn.pop("_cookie_locked", None)
         s["at_all"] = {"open": bool(self.at_open_cb.isChecked()),
                        "dynamic": bool(self.at_dynamic_cb.isChecked()),
                        "video": bool(self.at_video_cb.isChecked())}
@@ -411,9 +446,10 @@ class HelpPage(QWidget):
         <h2>1. 快速开始</h2>
         <ol>
           <li><b>机器人：</b>在「机器人」页点「添加机器人…」，填入 QQ 开放平台（q.qq.com）机器人的 AppID 与 AppSecret，验证成功后保存。可以添加多个机器人，每个机器人可属于不同主 QQ 号；主 QQ 号只是本机备注，用于区分。</li>
-          <li><b>拉群：</b>在「QQ 群组」页点「复制当前机器人邀请链接」，把机器人拉进目标 QQ 群。群主必须在「群设置 → 聊天信息 → 群机器人 → 对应机器人 → 管理」中打开「机器人主动在群聊内发言」。</li>
-          <li><b>捕获群：</b>点「捕获新群…」，然后在 QQ 群里 @机器人 发送任意文字（例如「测试」），窗口会列出 group_openid，勾选后确定。QQ 官方接口使用 group_openid，而不是群号。</li>
-          <li><b>直播间：</b>在「直播间」页点「添加直播间…」，填 B 站直播间号（URL live.bilibili.com/ 后的数字），点「查询直播间」自动得到 UP 名、UID、直播标题与动态 UID。选择负责机器人、发送群与通知类型后保存。</li>
+          <li><b>个人：</b>在「接收对象」点「绑定个人或群」，让对方私聊机器人后勾选对应消息。点击「测试主动推送」检查权限。直播间取消「全部已启用群」后可混选个人和群。个人不会收到 @全体。</li>
+          <li><b>拉群：</b>在「接收对象」页点「复制当前机器人邀请链接」，把机器人拉进目标 QQ 群。群主必须在「群设置 → 聊天信息 → 群机器人 → 对应机器人 → 管理」中打开「机器人主动在群聊内发言」。</li>
+          <li><b>捕获群：</b>点「绑定个人或群…」，然后在 QQ 群里 @机器人 发送任意文字（例如「测试」），窗口会列出 group_openid，勾选后确定。QQ 官方接口使用 group_openid，而不是群号。</li>
+          <li><b>直播间：</b>在「直播间」页点「添加直播间…」，填 B 站直播间号（URL live.bilibili.com/ 后的数字），点「查询直播间」自动得到 UP 名、UID、直播标题与动态 UID。选择负责机器人、接收对象与通知类型后保存。</li>
           <li><b>浏览器：</b>「设置 → 浏览器」会自动检测 Chrome / Edge / Firefox，点「测试截图」验证。没有浏览器时动态会降级为原图/文字，开播通知不受影响。</li>
         </ol>
         <h2>2. 多机器人与多直播间</h2>
@@ -429,12 +465,12 @@ class HelpPage(QWidget):
           <li><b>动态基线：</b>新添加的直播间不会补发历史动态；可到「直播间 → 编辑」点「重建动态基线」。正在直播的直播间初始可能显示「待检测」，属正常现象。</li>
         </ul>
         <h2>4. 模板占位符</h2>
-        <p>开播：<code>{name}</code> <code>{title}</code> <code>{room_id}</code>；下播：<code>{name}</code> <code>{duration}</code>；动态：<code>{name}</code> <code>{action}</code> <code>{link}</code> <code>{id}</code> <code>{title}</code> <code>{text}</code>；新视频：<code>{name}</code> <code>{action}</code> <code>{link}</code> <code>{id}</code> <code>{title}</code> <code>{text}</code> <code>{jump_url}</code>。不要使用未知占位符，保存时会校验。</p>
+        <p>开播：<code>{name}</code> <code>{title}</code> <code>{room_id}</code>；下播：<code>{name}</code> <code>{duration}</code>；动态：<code>{name}</code> <code>{action}</code> <code>{link}</code> <code>{id}</code> <code>{title}</code> <code>{text}</code>；新视频：<code>{name}</code> <code>{action}</code> <code>{link}</code> <code>{id}</code> <code>{title}</code> <code>{text}</code> <code>{jump_url}</code>。用 **{title}** 加粗标题，或用 **文字** 加粗固定内容。保存时会检查占位符。</p>
         <h2>5. 常见问题</h2>
         <h3>发送返回 40034105「主动消息失败, 无权限」</h3>
         <p>群主没有打开该机器人的群主动发言开关。打开后重试；被动回复不受此开关影响。官方机器人主动消息还存在账号/平台的频次限制，请避免频繁触发测试。</p>
         <h3>动态接口 412 或为空</h3>
-        <p>B 站动态接口对未登录请求偶发限流；程序会重试，并在 412 后退避。可在设置中填可选的 B 站 Cookie 降低概率，或稍后再试。</p>
+        <p>B 站动态接口对未登录请求偶发限流；程序会重试，并在 412 后退避。可在「设置 → 常规」扫码登录或填写 B 站 Cookie 降低概率，或稍后再试。</p>
         <h3>动态没有卡片图</h3>
         <p>检查「设置 → 浏览器」是否检测到浏览器并按「测试截图」。浏览器失败会自动降级；也可查看「运行日志」。</p>
         <h3>@全体成员 没有生效</h3>

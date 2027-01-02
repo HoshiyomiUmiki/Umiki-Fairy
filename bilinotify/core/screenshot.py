@@ -46,16 +46,16 @@ body{font-family:"Microsoft YaHei","Segoe UI",Arial,sans-serif;color:#222;}
 .card{width:720px;min-height:1400px;background:#fff;padding:28px 30px;}
 .head{display:flex;align-items:center;gap:16px;margin-bottom:16px;}
 .avatar{width:60px;height:60px;border-radius:50%;object-fit:cover;background:#eee;}
-.name{font-size:21px;font-weight:700;}
+.name{font-size:18px;font-weight:400;}
 .sub{font-size:14px;color:#888;margin-top:4px;}
 .action{font-size:15px;color:#555;margin-top:2px;}
 .text{font-size:18px;line-height:1.7;margin:12px 0;word-break:break-word;}
-.title{font-size:18px;font-weight:700;margin:10px 0;}
+.title{font-size:18px;font-weight:400;margin:10px 0;}
 .img{width:100%;max-height:380px;object-fit:contain;border-radius:10px;margin-top:10px;background:#f2f2f2;}
 .orig{border-left:4px solid #e5e7eb;padding:8px 0 4px 14px;margin:14px 0;color:#444;}
-.oname{font-size:15px;font-weight:600;color:#555;margin-bottom:6px;}
+.oname{font-size:15px;font-weight:400;color:#555;margin-bottom:6px;}
 .otext{font-size:15px;line-height:1.6;margin-bottom:6px;}
-.otitle{font-size:15px;font-weight:600;margin-bottom:6px;}
+.otitle{font-size:15px;font-weight:400;margin-bottom:6px;}
 .oimg{width:100%;max-height:240px;object-fit:contain;border-radius:8px;margin-top:6px;background:#f2f2f2;}
 .link{font-size:14px;color:#00a1d6;margin-top:20px;word-break:break-all;}
 a{color:#00a1d6;text-decoration:none;}

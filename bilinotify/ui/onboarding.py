@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayou
                                QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from ..core import scheduler
+from ..core.models import close_enabled
 from ..core.models import default_config, target_groups
 from . import widgets
 from .browser_panel import BrowserSelector
@@ -16,7 +17,7 @@ from .dialogs import BotDialog, GroupCaptureDialog, RoomDialog, error_text
 from .workers import run_async
 
 
-STEP_TITLES = ["欢迎", "官方机器人", "QQ 群", "直播间", "浏览器", "完成"]
+STEP_TITLES = ["欢迎", "官方机器人", "接收对象", "直播间", "登录与浏览器", "完成"]
 
 
 def _label_bot(b):
@@ -116,6 +117,8 @@ class OnboardingWizard(QDialog):
         return scroll
 
     def _changed(self):
+        if self.main is None:
+            self.engine.reload()
         if self.main is not None:
             try:
                 self.main.on_config_changed()
@@ -130,7 +133,7 @@ class OnboardingWizard(QDialog):
         self.subheading.setText([
             "欢迎使用。接下来按步骤填入配置；之后可在主界面随时修改。",
             "添加一个或多个 QQ 官方机器人（不同主 QQ 号可同时使用）。",
-            "把机器人拉进 QQ 群，并捕获群消息用的 group_openid。",
+            "私聊绑定个人，群内 @ 绑定群。两种方式可以混用。",
             "填入 B 站直播间号，设置负责发送的机器人与通知类型。",
             "选择用于动态卡片截图的浏览器；支持 Chrome、Edge、Firefox。",
             "确认配置并完成引导。",
@@ -171,7 +174,8 @@ class OnboardingWizard(QDialog):
             self._finish()
             return
         if self.step == 4:
-            self._save_browser_setting()
+            if self._save_browser_setting() is False:
+                return
         self._go(self.step + 1)
 
     def _validate_step(self, step):
@@ -182,8 +186,8 @@ class OnboardingWizard(QDialog):
                 return False
         elif step == 2:
             if not cfg.get("groups"):
-                widgets.warn(self, "还没有 QQ 群", "请把机器人拉进群，然后在群里 @机器人 发送一条消息，"
-                                                   "再点击「捕获新群…」。捕获后点击勾选并确定。")
+                widgets.warn(self, "还没有接收对象", "请先让接收者私聊机器人或在群内 @机器人，"
+                                                   "再点击「绑定个人或群…」。捕获后点击勾选并确定。")
                 return False
         elif step == 3:
             if not cfg.get("rooms"):
@@ -192,9 +196,9 @@ class OnboardingWizard(QDialog):
             bad = [r.get("up_name") or r.get("room_id") for r in cfg.get("rooms", [])
                    if r.get("enabled", True) and not target_groups(cfg, r)]
             if bad:
-                widgets.warn(self, "有直播间没有可用群",
-                             "以下直播间选择的发送群为空（或负责机器人暂无启用群）：\n%s\n\n"
-                             "请回到上一步添加绑定到该机器人的群，或编辑直播间改用「全部群」。"
+                widgets.warn(self, "有直播间没有可用接收对象",
+                             "以下直播间选择的接收对象为空（或负责机器人暂无可用接收对象）：\n%s\n\n"
+                             "请绑定个人或群，并在直播间编辑页选择接收对象。"
                              % "、".join(str(x) for x in bad))
                 return False
         return True
@@ -214,7 +218,7 @@ class OnboardingWizard(QDialog):
             "hint", wrap=True))
         for title_text, body in [
             ("绑定机器人", "在 QQ 开放平台创建机器人，填入 AppID 与 AppSecret（会加密保存）。"),
-            ("拉群并捕获", "把机器人拉进群，@机器人 发一句「测试」，即可捕获 group_openid。"),
+            ("绑定接收对象", "让接收者私聊机器人或在群里 @机器人。"),
             ("添加直播间", "输入 B 站直播间号（如 12345），查询后自动得到 UP 名与动态 UID。"),
             ("选择浏览器", "自动检测 Chrome / Edge / Firefox，用于渲染动态卡片截图。"),
         ]:
@@ -295,7 +299,7 @@ class OnboardingWizard(QDialog):
             widgets.warn(self, "未选择", "请先在列表中选中一个机器人。")
             return
         if not widgets.confirm(self, "删除机器人",
-                               "删除「%s」将同时移除它绑定的群，并停用它负责的直播间。\n确定删除吗？"
+                               "删除「%s」将同时移除它绑定的接收对象，并停用它负责的直播间。\n确定删除吗？"
                                % (b.get("name") or b.get("id"))):
             return
         self.store.remove_bot(b["id"])
@@ -309,9 +313,9 @@ class OnboardingWizard(QDialog):
         v.setContentsMargins(6, 8, 6, 8)
         v.setSpacing(10)
         v.addWidget(widgets.label(
-            "1）点击「邀请机器人」把机器人拉进 QQ 群（或从 QQ 群添加机器人）。\n"
-            "2）在群里 @机器人 发送任意文字（如「测试」），或在此点击「捕获新群…」并 @机器人。\n"
-            "3）捕获到 group_openid 后勾选并确定。QQ 官方接口不直接使用群号。", "hint", wrap=True))
+            "1）点击「绑定个人或群…」，等待连接就绪。\n"
+            "2）个人请私聊机器人发送约定文字，群聊请邀请机器人进群并 @它。\n"
+            "3）核对消息后勾选。仅绑定个人时，请在直播间编辑页手动勾选接收者。", "hint", wrap=True))
         row = QHBoxLayout()
         row.addWidget(widgets.label("当前机器人：", "muted"))
         self.grp_bot_combo = QComboBox()
@@ -327,7 +331,7 @@ class OnboardingWizard(QDialog):
         opn = widgets.button("打开邀请链接")
         opn.clicked.connect(self._open_invite)
         row2.addWidget(opn)
-        cap = widgets.button("捕获新群…", "primary")
+        cap = widgets.button("绑定个人或群…", "primary")
         cap.clicked.connect(self._capture_group)
         row2.addWidget(cap)
         rn = widgets.button("重命名选中…")
@@ -338,6 +342,10 @@ class OnboardingWizard(QDialog):
         row2.addWidget(rm)
         row2.addStretch(1)
         v.addLayout(row2)
+        from .dialogs import TestDialog
+        test = widgets.button("测试主动推送")
+        test.clicked.connect(lambda: TestDialog(self.store, self.engine, self).exec())
+        row.addWidget(test)
         self.groups_list = QListWidget()
         self.groups_list.setMinimumHeight(180)
         v.addWidget(self.groups_list, 1)
@@ -416,7 +424,7 @@ class OnboardingWizard(QDialog):
             count += 1
             self.store.config["groups"].append({
                 "id": "grp_%s" % __import__("uuid").uuid4().hex[:12],
-                "name": "QQ 群 %d" % count,
+                "name": ("个人 %d" if openid.startswith("c2c:") else "QQ 群 %d") % count,
                 "openid": openid,
                 "bot_id": bot_id,
                 "enabled": True,
@@ -429,9 +437,9 @@ class OnboardingWizard(QDialog):
             self._changed()
         self._refresh_group_list()
         if added == 0:
-            widgets.info(self, "没有新增群", "捕获到的群都已经添加过了。")
+            widgets.info(self, "没有新增对象", "选中的对象都已经添加过了。")
         else:
-            widgets.info(self, "已添加群", "已添加 %d 个 QQ 群。" % added)
+            widgets.info(self, "已添加群", "已绑定 %d 个接收对象。" % added)
 
     def _selected_group(self):
         it = self.groups_list.currentItem()
@@ -443,9 +451,9 @@ class OnboardingWizard(QDialog):
         from PySide6.QtWidgets import QInputDialog
         g = self._selected_group()
         if not g:
-            widgets.warn(self, "未选择", "请先选中一个群。")
+            widgets.warn(self, "未选择", "请先选中一个对象。")
             return
-        name, ok = QInputDialog.getText(self, "重命名群", "显示名称（仅本机备注）：", text=g.get("name") or "")
+        name, ok = QInputDialog.getText(self, "修改备注", "显示名称（仅本机备注）：", text=g.get("name") or "")
         name = name.strip()
         if ok and name:
             g["name"] = name[:50]
@@ -456,9 +464,9 @@ class OnboardingWizard(QDialog):
     def _delete_group(self):
         g = self._selected_group()
         if not g:
-            widgets.warn(self, "未选择", "请先选中一个群。")
+            widgets.warn(self, "未选择", "请先选中一个对象。")
             return
-        if not widgets.confirm(self, "删除群", "删除「%s」后，直播间将不再向该群发送通知。确定吗？" % (g.get("name") or "QQ 群")):
+        if not widgets.confirm(self, "删除接收对象", "删除「%s」后，直播间将不再向该对象发送通知。确定吗？" % (g.get("name") or "QQ 群")):
             return
         self.store.remove_group(g["id"])
         self._changed()
@@ -501,7 +509,9 @@ class OnboardingWizard(QDialog):
             b = bots.get(r.get("bot_id"), {})
             flags = []
             if r.get("enable_live", True):
-                flags.append("开播/下播")
+                flags.append("开播")
+            if close_enabled(self.store.config, r):
+                flags.append("下播")
             if r.get("enable_dynamics", True):
                 flags.append("动态")
             if r.get("enable_videos", r.get("enable_dynamics", True)):
@@ -558,6 +568,10 @@ class OnboardingWizard(QDialog):
             "动态通知会优先把 B 站动态渲染成卡片（长图）再发送。程序会优先尝试 Chrome，其次 Edge，最后 Firefox；"
             "也可手动指定。截图失败时会自动降级为原图或纯文字，通知仍会送达。",
             "hint", wrap=True))
+        from .login import LoginPanel
+        self.login_panel = LoginPanel(self.store)
+        v.addWidget(widgets.label("B 站登录与 Cookie（可选）", "sectiontitle"))
+        v.addWidget(self.login_panel)
         self.browser_selector = BrowserSelector()
         v.addWidget(self.browser_selector)
         v.addWidget(widgets.label(
@@ -576,6 +590,8 @@ class OnboardingWizard(QDialog):
             # 选择了某个浏览器但路径为空（理论不会发生）
             val = {"provider": "", "path": ""}
         cfg = self.store.config
+        cfg["settings"]["dynamics"]["bili_cookie"] = self.login_panel.value()
+        cfg["settings"]["dynamics"].pop("_cookie_locked", None)
         cfg["settings"]["browser"] = {"provider": val.get("provider") or "", "path": path}
         self.store.save_config()
         self._changed()
@@ -595,7 +611,7 @@ class OnboardingWizard(QDialog):
         self.autostart_check = QCheckBox("开机自动启动，并最小化到系统托盘")
         v.addWidget(self.autostart_check)
         v.addWidget(widgets.label(
-            "完成后程序会立即开始轮询。你可以在主界面「直播间」页手动触发检测、点击「发送测试通知」验证 QQ 群链路。"
+            "完成后程序会立即开始轮询。你可以在主界面「直播间」页手动触发检测、点击「发送测试通知」验证 发送链路。"
             "随时可在「设置」里重新绑定其它官方 QQ 机器人（可添加多个，对应不同主 QQ 号）。",
             "hint", wrap=True))
         return w
@@ -620,7 +636,7 @@ class OnboardingWizard(QDialog):
         self.summary.setHtml(
             "<h3 style='margin:4px 0 8px 0;'>配置摘要</h3>"
             "<b>机器人（%d）</b><ul>%s</ul>"
-            "<b>QQ 群（%d）</b><ul>%s</ul>"
+            "<b>接收对象（%d）</b><ul>%s</ul>"
             "<b>直播间（%d）</b><ul>%s</ul>"
             "<b>浏览器：</b>%s<br><br>"
             "<b>轮询间隔：</b>直播 %s 秒 / 动态 %s 秒<br>"

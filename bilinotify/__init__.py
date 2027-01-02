@@ -3,5 +3,5 @@
 
 APP_NAME = "Umiki-Fairy"
 APP_DISPLAY_NAME = "海月Fairy"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 __all__ = ["APP_NAME", "APP_DISPLAY_NAME", "APP_VERSION"]

@@ -2,3 +2,4 @@ PySide6-Essentials==6.12.1
 pillow==13.0.0
 websockets==17.4
 urllib3==2.8.1
+qrcode==8.2

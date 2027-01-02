@@ -102,7 +102,7 @@ class MainWindow(QMainWindow):
             ("dashboard", "总览"),
             ("rooms", "直播间"),
             ("bots", "机器人"),
-            ("groups", "QQ 群组"),
+            ("groups", "接收对象"),
             ("activity", "通知中心"),
             ("settings", "设置"),
             ("environment", "环境自检"),

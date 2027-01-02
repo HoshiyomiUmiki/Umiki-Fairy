@@ -13,7 +13,7 @@ from http.cookiejar import Cookie, CookieJar
 from http.cookies import SimpleCookie
 
 from .logutil import get_logger
-from .textsafe import escape_markdown, safe_format
+from .textsafe import escape_markdown, safe_format, normal_size, limit_caption
 
 BILI_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
            "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
@@ -235,15 +235,16 @@ def dynamic_text(d, template, max_len=900, fallback=None):
         extra.append("【%s】" % escape_markdown(d["title"]))
     if d.get("jump_url") and "{jump_url" not in (template or ""):
         extra.append("视频地址：%s" % d["jump_url"])
-    if d.get("type") == "DYNAMIC_TYPE_FORWARD" and d.get("text"):
+    if d.get("type") == "DYNAMIC_TYPE_FORWARD" and d.get("text") and "{text" not in (template or ""):
         extra.append("【动态内容】\n%s" % escape_markdown(d["text"][:200]))
+    text = normal_size(text)
     if extra:
-        head, sep, tail = text.partition("\n=====\n")
+        head, sep, tail = text.partition("\n─────\n")
         if sep:
             text = head + "\n" + "\n".join(extra) + sep + tail
         else:
             text = text + "\n" + "\n".join(extra)
-    return text[:max_len]
+    return limit_caption(normal_size(text), max_len)
 
 
 def video_text(d, template, max_len=900):
@@ -281,6 +282,7 @@ class BiliDynamicClient:
         self.log = logger or get_logger("bilinotify.bili")
         self.jar = CookieJar()
         self.opener = None
+        self.login_expired = False
         self.wbi_mixin = None
         self.wbi_ts = 0.0
         self._new_opener(warmup=warmup)
@@ -322,6 +324,7 @@ class BiliDynamicClient:
                                      headers={"User-Agent": BILI_UA})
         with self.opener.open(req, timeout=20) as r:
             obj = json.loads(r.read().decode("utf-8"))
+        self.login_expired = bool(self.cookie and (obj.get("code") == -101 or (obj.get("data") or {}).get("isLogin") is False))
         wbi = obj["data"]["wbi_img"]
         img = wbi["img_url"].rsplit("/", 1)[-1].split(".")[0]
         sub = wbi["sub_url"].rsplit("/", 1)[-1].split(".")[0]

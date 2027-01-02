@@ -22,9 +22,9 @@ from .bilibili import (BiliDynamicClient, BiliRisk, dynamic_text, fmt_duration,
                        parse_dynamic, video_text)
 from .logutil import get_logger
 from .models import (active_rooms, bot_by_id, effective_at_all, group_by_id, room_by_id,
-                     room_state, target_groups)
+                     room_state, target_groups, close_enabled)
 from .qq import QQClient, QQHTTPError, TransientError, retry_qq
-from .textsafe import escape_markdown, safe_format, strip_at_all
+from .textsafe import escape_markdown, safe_format, strip_at_all, normal_size, has_bold, plain_caption
 
 PENDING_MAX_AGE = 300
 PENDING_MAX_ATTEMPTS = 30
@@ -218,7 +218,7 @@ class NotificationEngine:
         kind = item.get("kind") or str(item.get("key", "")).split(":")[0]
         flag = {"open":"enable_live", "close":"enable_live", "video":"enable_videos",
                 "dynamic":"enable_dynamics"}.get(kind)
-        return bool(flag and room.get(flag, True) and any(
+        return bool(flag and (close_enabled(cfg, room) if kind == "close" else room.get(flag, True)) and any(
             g.get("id") == item.get("group_id") and g.get("openid") == item.get("openid")
             for g in target_groups(cfg, room)))
 
@@ -277,7 +277,7 @@ class NotificationEngine:
             for r in self.config.get("rooms", []):
                 if room_id is not None and r.get("id") != room_id:
                     continue
-                if kind in (None, "live") and r.get("enable_live", True):
+                if kind in (None, "live") and (r.get("enable_live", True) or close_enabled(self.config, r)):
                     self._next_live[r["id"]] = 0
                 if kind in (None, "dynamic") and (r.get("enable_dynamics", True)
                                                   or r.get("enable_videos", True)):
@@ -299,7 +299,7 @@ class NotificationEngine:
                     now = time.monotonic()
                     for idx, room in enumerate(active):
                         rid = room["id"]
-                        if room.get("enable_live", True):
+                        if room.get("enable_live", True) or close_enabled(cfg, room):
                             due = self._next_live.get(rid)
                             if due is None:
                                 due = started + min(2.0, 0.25 * idx)
@@ -343,7 +343,8 @@ class NotificationEngine:
             current = self.config
             if cfg is current:
                 return True
-            return (room == room_by_id(current, room["id"]) and
+            return (close_enabled(cfg, room) == close_enabled(current, room) and
+                    room == room_by_id(current, room["id"]) and
                     (kind != "dynamic" or cfg["settings"]["dynamics"].get("bili_cookie") == current["settings"]["dynamics"].get("bili_cookie")) and
                     bot_by_id(cfg, room["bot_id"]) == bot_by_id(current, room["bot_id"]) and
                     target_groups(cfg, room) == target_groups(current, room))
@@ -393,7 +394,7 @@ class NotificationEngine:
         只有消息发送成功（或结果不确定）才写入 state 的已用日期；发送前
         就失败会 release，不消耗额度。返回 False 表示今日不可再用。
         """
-        if not bot_id or not openid:
+        if not bot_id or not openid or openid.startswith("c2c:"):
             return False
         today = self._at_all_day()
         key = (str(bot_id), str(openid))
@@ -501,6 +502,19 @@ class NotificationEngine:
             self.log.debug("读取图片尺寸失败：%s", e)
             return None
 
+    @staticmethod
+    def _send_caption(client, openid, text):
+        text = normal_size(text)
+        if has_bold(text):
+            try:
+                return client.send_markdown(openid, text)
+            except TransientError:
+                raise
+            except QQHTTPError as exc:
+                if exc.status not in (400, 403) or text.startswith(AT_ALL_TAG):
+                    raise
+        return client.send_text(openid, plain_caption(text))
+
     def _send_markdown_notice(self, client, openid, text, image_url="", image_data=None,
                               filename="notice.png", alt="海月Fairy", at_all=False,
                               on_send_attempt=None):
@@ -512,7 +526,7 @@ class NotificationEngine:
         本地图片先走素材管理换成 qqbot-media:// 引用，发送后删除素材释放额度；
         公网图片直接引用；无图则发普通文本消息。本方法只尝试一次。
         """
-        text = strip_at_all(text)
+        text = normal_size(strip_at_all(text))
         uploaded_id = None
         try:
             url = image_url or ""
@@ -539,11 +553,11 @@ class NotificationEngine:
             elif at_all:
                 if on_send_attempt:
                     on_send_attempt()
-                client.send_text(openid, AT_ALL_TAG + "\n" + text)
+                self._send_caption(client, openid, AT_ALL_TAG + "\n" + text)
             else:
                 if on_send_attempt:
                     on_send_attempt()
-                client.send_text(openid, text)
+                self._send_caption(client, openid, text)
             return True
         finally:
             if uploaded_id:
@@ -614,7 +628,7 @@ class NotificationEngine:
                 return
             except Exception as e:
                 self.log.warning("补发合并消息失败（%s），尝试纯文字：%s", openid, e)
-        retry_qq("补发文字至 %s" % openid, lambda: client.send_text(openid, text),
+        retry_qq("补发文字至 %s" % openid, lambda: self._send_caption(client, openid, text),
                  attempts=2, logger=self.log)
 
     def cancel_pending(self, rid, pid):
@@ -754,7 +768,7 @@ class NotificationEngine:
                                                on_send_attempt=_mark_attempt)
                 else:
                     _mark_attempt()
-                    client.send_text(openid, AT_ALL_TAG + "\n" + text)
+                    self._send_caption(client, openid, AT_ALL_TAG + "\n" + text)
                 self._commit_at_all(bot_id, openid, "open")
                 self.log.info("已发送带@全体开播提醒 -> %s", openid)
                 if (not combine) and use_cover:
@@ -787,7 +801,7 @@ class NotificationEngine:
                     self.log.error("发送到 %s 重试后失败：%s", openid, e)
                     try:
                         retry_qq("降级纯文字至 %s" % openid,
-                                 lambda: client.send_text(openid, text),
+                                 lambda: self._send_caption(client, openid, text),
                                  attempts=2, logger=self.log)
                         self.log.info("已降级发送纯文字 -> %s", openid)
                         return True, None
@@ -795,7 +809,7 @@ class NotificationEngine:
                         return False, e2
             else:
                 try:
-                    retry_qq("文字至 %s" % openid, lambda: client.send_text(openid, text),
+                    retry_qq("文字至 %s" % openid, lambda: self._send_caption(client, openid, text),
                              logger=self.log)
                     self.log.info("已发送文字 -> %s", openid)
                     if (not combine) and use_cover:
@@ -813,12 +827,12 @@ class NotificationEngine:
             return False, e
 
     def _deliver_live(self, room, cfg, text, cover, event_key, st, session=""):
-        """向房间的群发送一条开播/下播通知；返回成功群数。"""
+        """向房间的群发送一条开播/下播通知；返回成功数。"""
         bot_id = room.get("bot_id")
         targets = target_groups(cfg, room)
         settings = cfg["settings"]
         if not targets:
-            self.log.warning("直播间 %s 没有可用发送群，跳过 %s 通知并推进状态",
+            self.log.warning("直播间 %s 没有可用接收对象，跳过 %s 通知并推进状态",
                              room.get("room_id"), event_key)
             return 0
         client = self._client_for(bot_id)
@@ -837,7 +851,7 @@ class NotificationEngine:
                 ok += 1
             else:
                 failed.append((target, err))
-                self.log.error("发送到群 %s 最终失败：%s", target.get("name") or target.get("openid"), err)
+                self.log.error("发送到 %s 最终失败：%s", target.get("name") or target.get("openid"), err)
         if ok > 0 and failed:
             for target, err in failed:
                 if isinstance(err, TransientError):
@@ -868,6 +882,15 @@ class NotificationEngine:
         self._flush_pending(room, cfg, live=live, session=info.get("live_time") or "")
         self._summary((rid, "live"), "直播间 %s 轮询：live_status=%s prev=%s title=%r",
                  room.get("room_id"), live, prev, title)
+        enabled = room.get("enable_live", True) if live else close_enabled(cfg, room)
+        if prev != live and not enabled:
+            with self._state_lock:
+                st = room_state(self.store.state, rid)
+                st.update(live_status=live, last_title=title,
+                          started_at=(info.get("live_time") or time.strftime("%Y-%m-%d %H:%M:%S")) if live else "")
+                self._drop_pending_key(st, "close" if live else "open")
+                self._save_state()
+            return
         if prev is None:
             with self._state_lock:
                 st = room_state(self.store.state, rid)
@@ -890,7 +913,7 @@ class NotificationEngine:
             if targets and sent == 0:
                 with self._state_lock:
                     self._save_state()
-                log.error("直播间 %s 开播通知全群失败，下一轮重试", room.get("room_id"))
+                log.error("直播间 %s 开播通知全部发送失败，下一轮重试", room.get("room_id"))
                 return
             with self._state_lock:
                 st = room_state(self.store.state, rid)
@@ -901,7 +924,7 @@ class NotificationEngine:
                 st["last_notify_ts"] = time.time()
                 st["last_notify_kind"] = "open"
                 self._save_state()
-            log.info("开播通知已处理：房间 %s，成功群数 %s", room.get("room_id"), sent)
+            log.info("开播通知已处理：房间 %s，成功数 %s", room.get("room_id"), sent)
         elif prev == 1 and live == 0:
             duration = fmt_duration(st.get("started_at", ""))
             text = self._text_from_template(
@@ -913,7 +936,7 @@ class NotificationEngine:
             if targets and sent == 0:
                 with self._state_lock:
                     self._save_state()
-                log.error("直播间 %s 下播通知全群失败，下一轮重试", room.get("room_id"))
+                log.error("直播间 %s 下播通知全部发送失败，下一轮重试", room.get("room_id"))
                 return
             with self._state_lock:
                 st = room_state(self.store.state, rid)
@@ -923,7 +946,7 @@ class NotificationEngine:
                 st["last_notify_ts"] = time.time()
                 st["last_notify_kind"] = "close"
                 self._save_state()
-            log.info("下播通知已处理：房间 %s，时长 %s，成功群数 %s",
+            log.info("下播通知已处理：房间 %s，时长 %s，成功数 %s",
                      room.get("room_id"), duration, sent)
         else:
             if title != st.get("last_title"):
@@ -975,7 +998,7 @@ class NotificationEngine:
                 at_attempted = False
                 try:
                     at_attempted = True
-                    client.send_text(openid, AT_ALL_TAG + "\n" + text)
+                    self._send_caption(client, openid, AT_ALL_TAG + "\n" + text)
                     self._commit_at_all(bot_id, openid, kind)
                     self.log.info("旧版带@全体%s文字已发送 -> %s（%s）",
                                   "新视频" if kind == "video" else "动态", openid, d.get("id"))
@@ -989,7 +1012,7 @@ class NotificationEngine:
                         self._release_at_all(bot_id, openid, kind)
                     self.log.warning("@全体提醒到 %s 发送失败，降级为普通文字：%s", openid, e)
             try:
-                retry_qq("动态文字至 %s" % openid, lambda: client.send_text(openid, text),
+                retry_qq("动态文字至 %s" % openid, lambda: self._send_caption(client, openid, text),
                          attempts=2, logger=self.log)
                 self.log.info("旧版动态文字已发送 -> %s（%s）", openid, d.get("id"))
                 ok += 1
@@ -1113,7 +1136,7 @@ class NotificationEngine:
                         self.log.info("已发送合并动态原图+文案 -> %s（%s）", openid, d.get("id"))
                     else:
                         retry_qq("动态纯文字至 %s" % openid,
-                                 lambda: client.send_text(openid, text),
+                                 lambda: self._send_caption(client, openid, text),
                                  attempts=2, logger=self.log)
                         self.log.info("已发送动态纯文字 -> %s（%s）", openid, d.get("id"))
                     ok += 1
@@ -1121,7 +1144,7 @@ class NotificationEngine:
                     self.log.warning("动态合并发送到 %s 失败：%s", openid, e)
                     try:
                         retry_qq("动态降级文字至 %s" % openid,
-                                 lambda: client.send_text(openid, text),
+                                 lambda: self._send_caption(client, openid, text),
                                  attempts=2, logger=self.log)
                         self.log.info("动态降级纯文字已发送 -> %s", openid)
                         ok += 1
@@ -1155,7 +1178,7 @@ class NotificationEngine:
             dc = self._get_dynamic_client(room, settings)
             items = dc.fetch_feed()
             checkpoint()
-            self._mark(room, "dynamic", "正常")
+            self._mark(room, "dynamic", "登录失效" if getattr(dc, "login_expired", False) else "正常")
         except BiliRisk as e:
             checkpoint()
             with self._lock:
@@ -1310,7 +1333,7 @@ class NotificationEngine:
         cfg = copy.deepcopy(self.store.config)
         g = group_by_id(cfg, group_id)
         if not g or g.get("bot_id") != bot_id:
-            raise ValueError("群不属于所选机器人")
+            raise ValueError("对象不属于所选机器人")
         c = self._client_for(bot_id)
         if not c:
             raise ValueError("机器人不可用")
@@ -1413,11 +1436,11 @@ class NotificationEngine:
                 self._send_markdown_notice(
                     c, g["openid"], text, image_url=d["images"][0], alt="B站动态")
             else:
-                c.send_text(g["openid"], text)
+                self._send_caption(c, g["openid"], text)
             return d.get("id") or str(dyn_id)
         except Exception as e:
             self.log.warning("测试动态图文失败，降级纯文字：%s", e)
-            self._client_for(bot_id).send_text(g["openid"], text)
+            self._client_for(bot_id).send_text(g["openid"], plain_caption(text))
             return d.get("id") or str(dyn_id)
         finally:
             if tmp:

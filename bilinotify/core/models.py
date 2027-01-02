@@ -62,6 +62,7 @@ def default_config():
         "schema_version": SCHEMA_VERSION,
         "onboarding_done": False,
         "settings": {
+            "notify_close": True,
             "poll_interval": 10,
             "dynamic_poll_interval": 60,
             "combine_media_text": True,
@@ -150,6 +151,7 @@ def normalize_config(cfg):
         r.setdefault("all_groups", True)
         r.setdefault("group_ids", [])
         r.setdefault("enable_live", True)
+        r.setdefault("enable_close", None if r["enable_live"] else False)
         r.setdefault("enable_dynamics", True)
         if "enable_videos" not in r:
             # 旧配置没有视频开关：继承原本的动态开关，避免关闭过动态的直播间
@@ -325,13 +327,13 @@ def validate_config(cfg):
         if not r.get("all_groups", True):
             gids = r.get("group_ids") or []
             if not gids:
-                errors.append("直播间「%s」未选择发送群" % name)
+                errors.append("直播间「%s」未选择接收对象" % name)
             for gid in gids:
                 g = group_by_id.get(gid)
                 if not g:
-                    errors.append("直播间「%s」引用了不存在的群" % name)
+                    errors.append("直播间「%s」引用了不存在的接收对象" % name)
                 elif g.get("bot_id") != r.get("bot_id"):
-                    errors.append("直播间「%s」选择的群不属于负责机器人" % name)
+                    errors.append("直播间「%s」选择的对象不属于负责机器人" % name)
         if r.get("enable_dynamics") and int(r.get("dynamic_uid") or 0) <= 0:
             errors.append("直播间「%s」未设置动态 UID" % name)
         if r.get("enable_videos") and int(r.get("dynamic_uid") or 0) <= 0:
@@ -365,13 +367,18 @@ def group_by_id(cfg, group_id):
     return None
 
 
+def close_enabled(cfg, room):
+    override = room.get("enable_close", None if room.get("enable_live", True) else False)
+    return cfg["settings"].get("notify_close", True) if override is None else override
+
+
 def target_groups(cfg, room):
-    """返回该房间应发送到的启用群（自动按负责 bot 过滤）。"""
+    """按机器人筛选接收对象。全部群模式不包含个人，个人须明确勾选。"""
     bid = room.get("bot_id")
     groups = [g for g in cfg.get("groups", [])
               if g.get("bot_id") == bid and g.get("enabled", True) and g.get("openid")]
     if room.get("all_groups", True):
-        return groups
+        return [g for g in groups if not g["openid"].startswith("c2c:")]
     wanted = set(room.get("group_ids") or [])
     return [g for g in groups if g.get("id") in wanted]
 

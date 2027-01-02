@@ -53,6 +53,17 @@ class Store:
                 if not isinstance(raw.get("settings", {}), dict):
                     raise ValueError("设置格式错误")
                 cfg = normalize_config(raw)
+                dyn = cfg["settings"]["dynamics"]
+                try:
+                    dyn["bili_cookie"] = dpapi.unprotect(dyn.get("bili_cookie") or "")
+                except dpapi.DPAPIError:
+                    dyn["bili_cookie"] = ""
+                    dyn["_cookie_locked"] = True
+                if not isinstance(cfg["settings"].get("notify_close"), bool):
+                    raise ValueError("下播默认值无效")
+                for r in cfg["rooms"]:
+                    if r.get("enable_close") is not None and not isinstance(r["enable_close"], bool):
+                        raise ValueError("下播设置无效")
                 # 允许用户在编辑器中修复尚未完成的绑定。
                 for key in ("poll_interval", "dynamic_poll_interval"):
                     value = int(cfg["settings"][key])
@@ -144,6 +155,11 @@ class Store:
     # ---------- 写 ----------
     def _write_json(self, path, obj):
         path = Path(path)
+        if path == self.config_path:
+            obj = copy.deepcopy(obj)
+            dyn = obj["settings"]["dynamics"]
+            dyn.pop("_cookie_locked", None)
+            dyn["bili_cookie"] = dpapi.protect(dyn.get("bili_cookie") or "")
         tmp = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf8", newline="\n",
@@ -160,7 +176,17 @@ class Store:
                         for i in (2, 1):
                             if backups[i-1].is_file():
                                 os.replace(backups[i-1], backups[i])
-                    shutil.copy2(path, backups[0])
+                    if path == self.config_path:
+                        old = json.loads(path.read_text(encoding="utf-8-sig"))
+                        previous = old.get("settings", {}).get("dynamics", {})
+                        raw = previous.get("bili_cookie") or ""
+                        if raw and not raw.startswith("dpapi:"):
+                            previous["bili_cookie"] = dpapi.protect(raw)
+                            backups[0].write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf8")
+                        else:
+                            shutil.copy2(path, backups[0])
+                    else:
+                        shutil.copy2(path, backups[0])
                 except OSError as exc:
                     raise OSError(f"无法备份 {path.name}，已保留原文件。") from exc
             for attempt in range(3):

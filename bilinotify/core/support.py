@@ -102,7 +102,7 @@ def transfer_data(config):
             data["settings"][key] = copy.deepcopy(config["settings"][key])
     fields = {"bots":"id name owner_qq appid enabled bot_id username avatar share_url",
               "groups":"id name bot_id enabled openid",
-              "rooms":"id name room_id up_name uid dynamic_uid bot_id enabled all_groups group_ids enable_live enable_dynamics enable_videos at_all"}
+              "rooms":"id name room_id up_name uid dynamic_uid bot_id enabled all_groups group_ids enable_close enable_live enable_dynamics enable_videos at_all"}
     for key, names in fields.items():
         data[key] = [{k:copy.deepcopy(row[k]) for k in names.split() if k in row}
                      for row in config[key]]
@@ -112,6 +112,7 @@ def transfer_data(config):
             bot.pop(name, None)
     settings = data["settings"]
     settings["dynamics"]["bili_cookie"] = ""
+    settings["dynamics"].pop("_cookie_locked", None)
     settings["browser"] = {"provider": "", "path": ""}
     settings["autostart"] = False
     return {"format":"BiliLiveNotify/1", "config":data}

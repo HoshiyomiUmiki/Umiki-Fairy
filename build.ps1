@@ -3,12 +3,14 @@
 #   .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
 #   powershell -ExecutionPolicy Bypass -File .\build.ps1
 param(
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [switch]$Preview
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
-$appVersion = "1.2.0"
+$appVersion = "1.3.0"
+$publishDir = if ($Preview) { "release-v$appVersion" } else { "release" }
 $py = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $py)) {
     throw "找不到构建虚拟环境：$py。请先创建 .venv 并安装 requirements-build.txt。"
@@ -60,11 +62,11 @@ if ($signTool -and $signPfx -and (Test-Path $signTool) -and (Test-Path $signPfx)
     Write-Host "未配置 BILI_SIGNTOOL / BILI_SIGN_PFX，按未签名版发布（Windows SmartScreen 可能提示）。"
 }
 
-New-Item -ItemType Directory -Force -Path (Join-Path $root "release") | Out-Null
-Copy-Item (Join-Path $root "dist\海月Fairy.exe") (Join-Path $root "release\海月Fairy.exe") -Force
-Copy-Item (Join-Path $root "README.md") (Join-Path $root "release\README.md") -Force
-Copy-Item (Join-Path $root "assets\unblock.cmd") (Join-Path $root "release\首次使用-解除Windows拦截.cmd") -Force
-$portableDir = Join-Path $root "release\Umiki-Fairy-portable"
+New-Item -ItemType Directory -Force -Path (Join-Path $root "$publishDir") | Out-Null
+Copy-Item (Join-Path $root "dist\海月Fairy.exe") (Join-Path $root "$publishDir\海月Fairy.exe") -Force
+Copy-Item (Join-Path $root "README.md") (Join-Path $root "$publishDir\README.md") -Force
+Copy-Item (Join-Path $root "assets\unblock.cmd") (Join-Path $root "$publishDir\首次使用-解除Windows拦截.cmd") -Force
+$portableDir = Join-Path $root "$publishDir\Umiki-Fairy-portable"
 # 只更新程序文件。ZIP 来自干净的构建目录，不能直接压缩用户运行目录。
 $stage = Join-Path $root "dist-portable\海月Fairy"
 Copy-Item (Join-Path $root "README.md") $stage -Force
@@ -74,7 +76,7 @@ foreach ($component in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $stage "_internal\$component"))) { throw "Missing runtime: $component" }
 }
 Copy-Item (Join-Path $root "assets\Diagnose.cmd") $stage -Force
-Copy-Item (Join-Path $root "assets\Diagnose.cmd") (Join-Path $root "release") -Force
+Copy-Item (Join-Path $root "assets\Diagnose.cmd") (Join-Path $root "$publishDir") -Force
 Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object { $_.Name -ne 'Bundle.sha256' } | ForEach-Object {
     $relative = $_.FullName.Substring($stage.Length + 1)
     "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash,$relative
@@ -87,30 +89,30 @@ Copy-Item (Join-Path $stage "*") -Destination $portableDir -Recurse -Force
 #（Win32 错误 5）。发布前显式把 EXE 标成 Medium，避免把构建目录的权限标签带入发布物。
 $icacls = Join-Path $env:SystemRoot "System32\icacls.exe"
 foreach ($labelExe in @(
-    (Join-Path $root "release\海月Fairy.exe"),
+    (Join-Path $root "$publishDir\海月Fairy.exe"),
     (Join-Path $portableDir "海月Fairy.exe")
 )) {
     & $icacls $labelExe /setintegritylevel Medium | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "设置文件完整性级别失败：$labelExe" }
 }
-$hash = (Get-FileHash (Join-Path $root "release\海月Fairy.exe") -Algorithm SHA256).Hash
+$hash = (Get-FileHash (Join-Path $root "$publishDir\海月Fairy.exe") -Algorithm SHA256).Hash
 $portableHash = (Get-FileHash (Join-Path $portableDir "海月Fairy.exe") -Algorithm SHA256).Hash
 @(
     "$hash  海月Fairy.exe",
     "$portableHash  Umiki-Fairy-portable\海月Fairy.exe"
-) | Set-Content -Encoding UTF8 (Join-Path $root "release\SHA256.txt")
-"$hash  海月Fairy.exe" | Set-Content -Encoding UTF8 (Join-Path $root "release\Bundle.sha256")
-$zip = Join-Path $root "release\Umiki-Fairy-v$appVersion-win64.zip"
+) | Set-Content -Encoding UTF8 (Join-Path $root "$publishDir\SHA256.txt")
+"$hash  海月Fairy.exe" | Set-Content -Encoding UTF8 (Join-Path $root "$publishDir\Bundle.sha256")
+$zip = Join-Path $root "$publishDir\Umiki-Fairy-v$appVersion-win64.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path @(
-    (Join-Path $root "release\海月Fairy.exe"),
-    (Join-Path $root "release\README.md"),
-    (Join-Path $root "release\Bundle.sha256"),
-    (Join-Path $root "release\Diagnose.cmd"),
-    (Join-Path $root "release\首次使用-解除Windows拦截.cmd"),
-    (Join-Path $root "release\SHA256.txt")
+    (Join-Path $root "$publishDir\海月Fairy.exe"),
+    (Join-Path $root "$publishDir\README.md"),
+    (Join-Path $root "$publishDir\Bundle.sha256"),
+    (Join-Path $root "$publishDir\Diagnose.cmd"),
+    (Join-Path $root "$publishDir\首次使用-解除Windows拦截.cmd"),
+    (Join-Path $root "$publishDir\SHA256.txt")
 ) -DestinationPath $zip -Force
-$portableZip = Join-Path $root "release\Umiki-Fairy-v$appVersion-win64-portable.zip"
+$portableZip = Join-Path $root "$publishDir\Umiki-Fairy-v$appVersion-win64-portable.zip"
 if (Test-Path $portableZip) { Remove-Item $portableZip -Force }
 $archiveRoot = Join-Path $root ("build-portable/zip-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $archiveRoot | Out-Null
@@ -119,7 +121,7 @@ Copy-Item -LiteralPath $stage -Destination $cleanBundle -Recurse
 Compress-Archive -Path $cleanBundle -DestinationPath $portableZip -CompressionLevel Optimal -Force
 Write-Host ""
 Write-Host "构建完成："
-Write-Host "  EXE : $(Join-Path $root 'release\海月Fairy.exe')"
+Write-Host "  EXE : $(Join-Path $root "$publishDir\海月Fairy.exe")"
 Write-Host "  便携: $portableDir"
 Write-Host "  ZIP : $zip"
 Write-Host "  便携ZIP : $portableZip"

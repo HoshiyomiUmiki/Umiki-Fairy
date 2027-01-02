@@ -17,7 +17,7 @@ from .logutil import get_logger
 
 API = "https://api.bot.qq.com"
 TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
-UA = "Umiki-Fairy/1.2.0"
+UA = "Umiki-Fairy/1.3.0"
 MEDIA_IMAGE_LIMIT = 10 * 1024 * 1024
 MEDIA_CONTENT_TYPE_EXT = {
     "image/png": ".png",
@@ -153,6 +153,15 @@ def retry_qq(desc, fn, attempts=3, delay=1.0, logger=None):
     raise AssertionError("unreachable")
 
 
+def recipient_path(openid, resource):
+    from urllib.parse import quote
+    personal = openid.startswith("c2c:")
+    identifier = openid[4:] if personal else openid
+    if not identifier or identifier in (".", ".."):
+        raise ValueError("接收者标识无效")
+    return "/v2/%s/%s/%s" % ("users" if personal else "groups", quote(identifier, safe=""), resource)
+
+
 class QQClient:
     """一个官方机器人 = 一个 QQClient。token 与 msg_seq 不跨 bot 共享。"""
 
@@ -232,7 +241,7 @@ class QQClient:
 
     # ---------------- 消息 ----------------
     def send_text(self, openid, content):
-        return self.api("/v2/groups/%s/messages" % openid, "POST", {
+        return self.api(recipient_path(openid, "messages"), "POST", {
             "content": content,
             "msg_type": 0,
             "msg_seq": self.next_seq(),
@@ -240,14 +249,14 @@ class QQClient:
 
     def send_markdown(self, openid, content):
         """发送 Markdown 消息（msg_type=2）。仅用于需要 @全体 的图文合并路径。"""
-        return self.api("/v2/groups/%s/messages" % openid, "POST", {
+        return self.api(recipient_path(openid, "messages"), "POST", {
             "msg_type": 2,
             "markdown": {"content": content},
             "msg_seq": self.next_seq(),
         })
 
     def _upload_url(self, openid, image_url):
-        r = self.api("/v2/groups/%s/files" % openid, "POST", {
+        r = self.api(recipient_path(openid, "files"), "POST", {
             "file_type": 1,
             "url": image_url,
             "srv_send_msg": False,
@@ -260,7 +269,7 @@ class QQClient:
     def _upload_data(self, openid, data, filename):
         if len(data) > 4 * 1024 * 1024:
             raise QQError("图片过大（%s 字节，上限 4MB）" % len(data))
-        r = self.api("/v2/groups/%s/files" % openid, "POST", {
+        r = self.api(recipient_path(openid, "files"), "POST", {
             "file_type": 1,
             "file_name": filename,
             "file_data": base64.b64encode(data).decode("ascii"),
@@ -273,7 +282,7 @@ class QQClient:
 
     def _send_media(self, openid, file_info):
         """msg_type=7 只读取 media 字段；文字必须另用 send_text 或 send_markdown。"""
-        return self.api("/v2/groups/%s/messages" % openid, "POST", {
+        return self.api(recipient_path(openid, "messages"), "POST", {
             "msg_type": 7,
             "media": {"file_info": file_info},
             "msg_seq": self.next_seq(),

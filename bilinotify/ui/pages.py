@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""主界面页面：仪表盘、直播间、机器人、QQ 群组。"""
+"""主界面页面：仪表盘、直播间、机器人、接收对象。"""
 import time
 import uuid
 
@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFrame,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ..core.models import close_enabled
 from ..core.models import (bot_by_id, group_by_id, room_by_id, target_groups)
 from ..core.qq import QQClient
 from . import widgets
@@ -143,7 +144,7 @@ class DashboardPage(QWidget):
         metrics = QHBoxLayout()
         metrics.setSpacing(12)
         self.metrics = {}
-        for key, caption in (("bots", "官方机器人"), ("groups", "QQ 群"),
+        for key, caption in (("bots", "官方机器人"), ("groups", "接收对象"),
                              ("rooms", "监听的直播间"), ("live", "正在直播")):
             f = widgets.card()
             fv = QVBoxLayout(f)
@@ -190,7 +191,7 @@ class DashboardPage(QWidget):
             widgets.warn(self, "还没有机器人", "请先在「机器人」页添加并验证一个 QQ 官方机器人。")
             return
         if not self.store.config.get("groups"):
-            widgets.warn(self, "还没有 QQ 群", "请先在「QQ 群组」页捕获至少一个群。")
+            widgets.warn(self, "还没有接收对象", "请先在「接收对象」页绑定至少一个接收对象。")
             return
         TestDialog(self.store, self.engine, self).exec()
 
@@ -236,6 +237,8 @@ class DashboardPage(QWidget):
         if hasattr(self.engine, "health"):
             status, bots = self.engine.health()
             parts = []
+            if any(v[0] == "登录失效" for v in status.values()) or cfg["settings"]["dynamics"].get("_cookie_locked"):
+                parts.append("B 站登录失效，请在设置中重新登录")
             for key, title in (("live", "直播"), ("dynamic", "动态")):
                 records = [v for (rid, kind),v in status.items() if kind == key]
                 if records:
@@ -288,12 +291,12 @@ class DashboardPage(QWidget):
         if not cfg.get("bots"):
             tips.append("还没有绑定 QQ 官方机器人，请到「机器人」页添加。")
         if not cfg.get("groups"):
-            tips.append("还没有 QQ 群，请到「QQ 群组」页捕获 group_openid。")
+            tips.append("还没有接收对象，请到「接收对象」页捕获 group_openid。")
         if not rooms:
             tips.append("还没有直播间，请到「直播间」页填入 B 站直播间号。")
         for r in rooms:
             if r.get("enabled", True) and not target_groups(cfg, r):
-                tips.append("直播间「%s」没有可用发送群。" % (r.get("up_name") or r.get("room_id")))
+                tips.append("直播间「%s」没有可用接收对象。" % (r.get("up_name") or r.get("room_id")))
         for r in rooms:
             if not (r.get("enable_dynamics", True) or r.get("enable_videos", True)):
                 continue
@@ -313,7 +316,7 @@ class DashboardPage(QWidget):
 
 # ====================================================================== 直播间
 class RoomsPage(QWidget):
-    HEADERS = ["UP / 直播间", "房间号", "负责机器人", "发送群", "通知类型", "实时状态", "动态基线", "操作"]
+    HEADERS = ["UP / 直播间", "房间号", "负责机器人", "接收对象", "通知类型", "实时状态", "动态基线", "操作"]
 
     def __init__(self, win):
         super().__init__()
@@ -374,11 +377,13 @@ class RoomsPage(QWidget):
             if r.get("all_groups", True):
                 gtxt = "全部群（%d）" % len(tg)
             else:
-                gtxt = "指定 %d 个群" % len(tg)
+                gtxt = "指定 %d 个对象" % len(tg)
             self.table.setItem(row, 3, QTableWidgetItem(gtxt))
             flags = []
             if r.get("enable_live", True):
-                flags.append("开播/下播")
+                flags.append("开播")
+            if close_enabled(self.store.config, r):
+                flags.append("下播")
             if r.get("enable_dynamics", True):
                 flags.append("动态")
             if r.get("enable_videos", r.get("enable_dynamics", True)):
@@ -411,7 +416,7 @@ class RoomsPage(QWidget):
     def _snapshot(cfg, state):
         return (len(cfg.get("rooms", [])), len(cfg.get("bots", [])), len(cfg.get("groups", [])),
                 tuple((r.get("id"), r.get("bot_id"), r.get("up_name"), r.get("enabled"),
-                       r.get("enable_live"), r.get("enable_dynamics"),
+                       r.get("enable_live"), close_enabled(cfg, r), r.get("enable_dynamics"),
                        r.get("enable_videos", r.get("enable_dynamics", True)),
                        tuple((k, (r.get("at_all") or {}).get(k)) for k in ("open", "dynamic", "video")),
                        r.get("all_groups"), tuple(r.get("group_ids") or [])) for r in cfg.get("rooms", [])),
@@ -594,7 +599,7 @@ class BotsPage(QWidget):
         ngrp = sum(1 for g in self.store.config.get("groups", []) if g.get("bot_id") == bid)
         nroom = sum(1 for r in self.store.config.get("rooms", []) if r.get("bot_id") == bid)
         if not widgets.confirm(self, "删除机器人",
-                               "确定删除机器人「%s」吗？\n将同时移除它的 %d 个群，并停用 %d 个负责的直播间。"
+                               "确定删除机器人「%s」吗？\n将同时移除它的 %d 个接收对象，并停用 %d 个负责的直播间。"
                                % (b.get("name") or "", ngrp, nroom)):
             return
         self.store.remove_bot(bid)
@@ -604,7 +609,7 @@ class BotsPage(QWidget):
 
 # ====================================================================== QQ 群
 class GroupsPage(QWidget):
-    HEADERS = ["群名称", "所属机器人", "group_openid", "状态", "最近捕获", "操作"]
+    HEADERS = ["接收者名称", "所属机器人", "接收标识", "状态", "最近捕获", "操作"]
 
     def __init__(self, win):
         super().__init__()
@@ -614,9 +619,12 @@ class GroupsPage(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
-        header = widgets.PageHeader("QQ 群组", "捕获 group_openid 并管理每个群归属的官方机器人。")
-        cap = widgets.button("捕获新群…", "primary")
+        header = widgets.PageHeader("接收对象", "私聊绑定个人，群内 @ 绑定群。个人须在直播间中单独勾选。")
+        cap = widgets.button("绑定个人或群…", "primary")
         cap.clicked.connect(self._capture)
+        test = widgets.button("测试主动推送")
+        test.clicked.connect(lambda: TestDialog(self.store, self.engine, self).exec())
+        header.add_action(test)
         header.add_action(cap)
         v.addWidget(header)
 
@@ -637,9 +645,9 @@ class GroupsPage(QWidget):
         v.addLayout(bar)
 
         v.addWidget(widgets.label(
-            "捕获方法：点击「捕获新群…」→ 在弹出的窗口中等待 → 在 QQ 群里 @机器人 发送任意文字（如「测试」）。"
+            "点击「绑定个人或群…」，让对方私聊机器人或在群里 @机器人。核对后勾选，绑定后请单独测试主动推送。"
             "群主需开启「机器人主动在群聊内发言」，否则推送会报 40034105。", "hint", wrap=True))
-        self.empty = widgets.label("还没有 QQ 群。请点击右上角「捕获新群…」并 @机器人 发送消息。",
+        self.empty = widgets.label("还没有接收对象。请点击右上角「绑定个人或群…」并让接收者发消息。",
                                    "hint", wrap=True)
         self.empty.setAlignment(Qt.AlignCenter)
         self.empty.setMinimumHeight(100)
@@ -673,7 +681,7 @@ class GroupsPage(QWidget):
         self.table.setRowCount(len(groups))
         for row, g in enumerate(groups):
             gid = g.get("id")
-            self.table.setItem(row, 0, QTableWidgetItem(g.get("name") or "QQ 群"))
+            self.table.setItem(row, 0, QTableWidgetItem(("个人 · " if g["openid"].startswith("c2c:") else "群 · ") + (g.get("name") or "未命名")))
             self.table.setItem(row, 1, QTableWidgetItem(
                 (bots.get(g.get("bot_id")) or {}).get("name") or "未绑定"))
             oid = widgets.label(g.get("openid") or "", wrap=False, selectable=True)
@@ -710,7 +718,7 @@ class GroupsPage(QWidget):
         return bots[labels.index(label)].get("id")
 
     def _capture(self):
-        botid = self._choose_bot("用哪个机器人捕获新群？")
+        botid = self._choose_bot("用哪个机器人绑定个人或群？")
         if not botid:
             return
         d = GroupCaptureDialog(self.store, botid, self)
@@ -726,7 +734,7 @@ class GroupsPage(QWidget):
             count += 1
             self.store.config["groups"].append({
                 "id": "grp_%s" % uuid.uuid4().hex[:12],
-                "name": "QQ 群 %d" % count,
+                "name": ("个人 %d" if openid.startswith("c2c:") else "QQ 群 %d") % count,
                 "openid": openid,
                 "bot_id": botid,
                 "enabled": True,
@@ -737,9 +745,9 @@ class GroupsPage(QWidget):
         if added:
             self.store.save_config()
             self.win.on_config_changed()
-            self.win.show_toast("已添加 %d 个 QQ 群，可在直播间里选择发送群。" % added)
+            self.win.show_toast("已绑定 %d 个接收对象，可在直播间里选择接收对象。" % added)
         else:
-            widgets.info(self, "没有新增群", "捕获到的群都已经添加过了。")
+            widgets.info(self, "没有新增对象", "选中的对象都已经添加过了。")
 
     def _invite(self, open_it):
         botid = self.filter_combo.currentData() or ""
@@ -763,20 +771,20 @@ class GroupsPage(QWidget):
         g = self._group(gid)
         if not g:
             return
-        name, ok = QInputDialog.getText(self, "重命名群", "显示名称（仅本机备注）：", text=g.get("name") or "")
+        name, ok = QInputDialog.getText(self, "修改备注", "显示名称（仅本机备注）：", text=g.get("name") or "")
         name = name.strip()
         if ok and name:
             g["name"] = name[:50]
             self.store.save_config()
             self.win.on_config_changed()
-            self.win.show_toast("群名称已更新。")
+            self.win.show_toast("接收者名称已更新。")
 
     def _copy(self, gid):
         g = self._group(gid)
         if not g:
             return
         widgets.copy_safe(g.get("openid") or "")
-        self.win.show_toast("已复制 group_openid。")
+        self.win.show_toast("已复制接收标识。")
 
     def _toggle(self, gid):
         g = self._group(gid)
@@ -785,16 +793,16 @@ class GroupsPage(QWidget):
         g["enabled"] = not bool(g.get("enabled", True))
         self.store.save_config()
         self.win.on_config_changed()
-        self.win.show_toast("群「%s」已%s。" % (g.get("name") or "QQ 群", "启用" if g["enabled"] else "停用"))
+        self.win.show_toast("接收对象「%s」已%s。" % (g.get("name") or "QQ 群", "启用" if g["enabled"] else "停用"))
 
     def _delete(self, gid):
         g = self._group(gid)
         if not g:
             return
-        if not widgets.confirm(self, "删除群",
-                               "确定删除「%s」吗？\n直播间将不再向该群发送通知（若使用「全部群」会自动跳过）。"
+        if not widgets.confirm(self, "删除接收对象",
+                               "确定删除「%s」吗？\n直播间将不再向该对象发送通知（若使用「全部群」会自动跳过）。"
                                % (g.get("name") or "QQ 群")):
             return
         self.store.remove_group(gid)
         self.win.on_config_changed()
-        self.win.show_toast("已删除该 QQ 群。")
+        self.win.show_toast("已删除该接收对象。")
