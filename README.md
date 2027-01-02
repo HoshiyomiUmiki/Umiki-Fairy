@@ -4,11 +4,24 @@
 
 [下载最新版](https://github.com/HoshiyomiUmiki/Umiki-Fairy/releases/latest) · [快速开始](#快速开始) · [升级与换机](#升级与换机)
 
-![界面预览](docs/screenshots/dashboard.png)
+## V1.3.0 界面预览
 
-| 设置 · @全体 / 通知方式 | 设置 · 浏览器 | 直播间编辑 |
-| --- | --- | --- |
-| ![设置](docs/screenshots/settings-atall.png) | ![浏览器](docs/screenshots/settings-browser.png) | ![直播间](docs/screenshots/room-dialog.png) |
+以下截图使用演示数据。点击图片可查看大图。
+
+[![海月Fairy V1.3.0 仪表盘](docs/screenshots/dashboard.png)](docs/screenshots/dashboard.png)
+
+| 常规 · B 站登录 | 浏览器 · 动态卡片 |
+| --- | --- |
+| [![扫码登录与 Cookie 验证](docs/screenshots/settings-general.png)](docs/screenshots/settings-general.png) | [![浏览器设置与截图测试](docs/screenshots/settings-browser.png)](docs/screenshots/settings-browser.png) |
+| **通知方式 · 下播与 @全体** | **通知模板 · 加粗与初始化** |
+| [![下播默认值和群提醒](docs/screenshots/settings-atall.png)](docs/screenshots/settings-atall.png) | [![四类通知模板和占位符](docs/screenshots/settings-templates.png)](docs/screenshots/settings-templates.png) |
+
+<details>
+<summary>查看直播间编辑界面 · 个人与群聊混选、独立下播开关</summary>
+
+[![直播间编辑与接收对象设置](docs/screenshots/room-dialog.png)](docs/screenshots/room-dialog.png)
+
+</details>
 
 ## 下载与运行环境
 
